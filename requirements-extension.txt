@@ -1,0 +1,10 @@
+ultralytics
+segmentation-models-pytorch
+pycocotools
+matplotlib
+pandas
+scikit-learn
+opencv-python
+PyYAML
+torch
+torchvision

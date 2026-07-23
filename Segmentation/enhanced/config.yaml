@@ -1,0 +1,23 @@
+# config.yaml
+seed: 42
+
+data:
+  train_dir: "Segmentation/train"
+  valid_dir: "Segmentation/valid"
+  test_dir: "Segmentation/test"
+  
+training:
+  unetpp:
+    batch_size: 4
+    epochs: 50
+    learning_rate: 0.0001
+    patience: 10
+  yolov8_seg:
+    batch_size: 4
+    epochs: 50
+    checkpoint: "yolov8n-seg.pt"
+
+paths:
+  outputs_dir: "outputs"
+  tables_dir: "outputs/tables"
+  figures_dir: "outputs/figures"

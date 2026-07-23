@@ -1,0 +1,4 @@
+.venv/
+yolo_dataset/
+outputs/
+__pycache__/
