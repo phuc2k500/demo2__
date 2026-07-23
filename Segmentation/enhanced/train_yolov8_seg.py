@@ -29,7 +29,7 @@ def train():
         data='yolo_dataset.yaml',
         epochs=config['training']['yolov8_seg']['epochs'],
         batch=config['training']['yolov8_seg']['batch_size'],
-        project=out_dir,
+        project=os.path.abspath(out_dir),
         name='train_run',
         exist_ok=True,
         seed=config.get('seed', 42)

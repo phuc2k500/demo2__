@@ -4,155 +4,213 @@ import json
 import numpy as np
 import pandas as pd
 import cv2
+import shutil
 
-import tensorflow as tf
-from tensorflow.keras.layers import Conv2D, MaxPooling2D, UpSampling2D, Input, Concatenate, BatchNormalization, Reshape, Conv2DTranspose
-from tensorflow.keras.models import Model, Sequential
+import torch
+import torch.nn as nn
+import torch.optim as optim
+from torch.utils.data import DataLoader, Dataset
 
 from pycocotools.coco import COCO
 from common import seed_everything, load_config, get_binary_mask_from_coco, calculate_metrics, save_environment, ensure_dir
 
-class CocoKerasSequence(tf.keras.utils.Sequence):
-    def __init__(self, img_dir, ann_file, batch_size=4, img_size=(160, 160), is_training=True):
+class CrackDataset(Dataset):
+    def __init__(self, img_dir, ann_file, img_size=(160, 160)):
         self.img_dir = img_dir
         self.coco = COCO(ann_file)
         self.img_ids = list(self.coco.imgs.keys())
-        self.batch_size = batch_size
         self.img_size = img_size
-        self.is_training = is_training
-        
-        # We need to maintain state for shuffling
-        self.indices = np.arange(len(self.img_ids))
-        if self.is_training:
-            np.random.shuffle(self.indices)
 
     def __len__(self):
-        return int(np.ceil(len(self.img_ids) / float(self.batch_size)))
-        
-    def on_epoch_end(self):
-        if self.is_training:
-            np.random.shuffle(self.indices)
+        return len(self.img_ids)
 
     def __getitem__(self, idx):
-        batch_indices = self.indices[idx * self.batch_size:(idx + 1) * self.batch_size]
+        img_id = self.img_ids[idx]
+        img_info = self.coco.loadImgs(img_id)[0]
+        img_path = os.path.join(self.img_dir, img_info['file_name'])
         
-        batch_images = []
-        batch_masks = []
+        image = cv2.imread(img_path)
+        image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+        image = cv2.resize(image, self.img_size)
+        image = image.astype(np.float32) / 255.0
         
-        for i in batch_indices:
-            img_id = self.img_ids[i]
-            img_info = self.coco.loadImgs(img_id)[0]
-            img_path = os.path.join(self.img_dir, img_info['file_name'])
-            
-            image = cv2.imread(img_path)
-            image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-            image = cv2.resize(image, self.img_size)
-            batch_images.append(image.astype(np.float32) / 255.0)
-            
-            mask = get_binary_mask_from_coco(self.coco, img_id, (img_info['height'], img_info['width']))
-            mask = cv2.resize(mask, self.img_size, interpolation=cv2.INTER_NEAREST)
-            batch_masks.append(mask.astype(np.float32)[..., np.newaxis])
-            
-        return np.array(batch_images), np.array(batch_masks)
+        mask = get_binary_mask_from_coco(self.coco, img_id, (img_info['height'], img_info['width']))
+        mask = cv2.resize(mask, self.img_size, interpolation=cv2.INTER_NEAREST)
+        mask = mask.astype(np.float32)
+        
+        return torch.tensor(image).permute(2, 0, 1), torch.tensor(mask).unsqueeze(0), img_info['file_name']
 
-def build_custom_unet(input_shape=(160, 160, 3)):
-    inputs = Input(shape=input_shape)
+class CustomUNet(nn.Module):
+    def __init__(self):
+        super(CustomUNet, self).__init__()
+        
+        def conv_block(in_c, out_c, k=3, p=1):
+            return nn.Sequential(
+                nn.Conv2d(in_c, out_c, kernel_size=k, padding=p),
+                nn.BatchNorm2d(out_c),
+                nn.ReLU(inplace=True),
+                nn.Conv2d(out_c, out_c, kernel_size=k, padding=p),
+                nn.BatchNorm2d(out_c),
+                nn.ReLU(inplace=True)
+            )
 
-    #layer1
-    conv1 = Conv2D(64, 5, padding = 'same', activation = 'relu')(inputs)
-    batch_norm1=BatchNormalization()(conv1)
-    conv2= Conv2D(64, 5, padding ="same", activation = 'relu')(batch_norm1)
-    batch_norm2=BatchNormalization()(conv2)
-    MaxPool1 = MaxPooling2D(pool_size=(2,2))(batch_norm2)
-    skip1 = conv2
+        # layer1
+        self.enc1 = nn.Sequential(
+            nn.Conv2d(3, 64, kernel_size=5, padding=2),
+            nn.BatchNorm2d(64),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(64, 64, kernel_size=5, padding=2),
+            nn.BatchNorm2d(64),
+            nn.ReLU(inplace=True)
+        )
+        self.pool1 = nn.MaxPool2d(2)
+        
+        # layer2
+        self.enc2 = conv_block(64, 128)
+        self.pool2 = nn.MaxPool2d(2)
+        
+        # layer3
+        self.enc3 = conv_block(128, 256)
+        self.pool3 = nn.MaxPool2d(2)
+        
+        # layer4
+        self.enc4 = conv_block(256, 512)
+        self.pool4 = nn.MaxPool2d(2)
+        
+        # mid
+        self.mid = nn.Conv2d(512, 1024, kernel_size=3, padding=1)
+        
+        # decoder 1
+        self.up1 = nn.ConvTranspose2d(1024, 512, kernel_size=2, stride=2)
+        self.dec1 = nn.Sequential(
+            nn.Conv2d(1024, 512, kernel_size=5, padding=2),
+            nn.BatchNorm2d(512),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(512, 512, kernel_size=3, padding=1),
+            nn.ReLU(inplace=True)
+        )
+        
+        # decoder 2
+        self.up2 = nn.ConvTranspose2d(512, 256, kernel_size=2, stride=2)
+        self.dec2 = nn.Sequential(
+            nn.Conv2d(512, 256, kernel_size=5, padding=2),
+            nn.BatchNorm2d(256),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(256, 256, kernel_size=3, padding=1),
+            nn.ReLU(inplace=True)
+        )
+        
+        # decoder 3
+        self.up3 = nn.ConvTranspose2d(256, 128, kernel_size=2, stride=2)
+        self.dec3 = nn.Sequential(
+            nn.Conv2d(256, 128, kernel_size=5, padding=2),
+            nn.BatchNorm2d(128),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(128, 128, kernel_size=3, padding=1),
+            nn.ReLU(inplace=True)
+        )
+        
+        # decoder 4
+        self.up4 = nn.ConvTranspose2d(128, 64, kernel_size=2, stride=2)
+        self.dec4 = nn.Sequential(
+            nn.Conv2d(128, 64, kernel_size=5, padding=2),
+            nn.BatchNorm2d(64),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(64, 64, kernel_size=3, padding=1),
+            nn.ReLU(inplace=True)
+        )
+        
+        self.final = nn.Conv2d(64, 1, kernel_size=1)
 
-    #layer 2
-    conv3 = Conv2D(128, 3, padding = 'same', activation = 'relu')(MaxPool1)
-    batch_norm3=BatchNormalization()(conv3)
-    conv4= Conv2D(128, 3, padding ="same", activation = 'relu')(batch_norm3)
-    batch_norm4=BatchNormalization()(conv4)
-    MaxPool2 = MaxPooling2D(pool_size=(2,2))(batch_norm4)
-    skip2 = conv4
+    def forward(self, x):
+        e1 = self.enc1(x)
+        p1 = self.pool1(e1)
+        
+        e2 = self.enc2(p1)
+        p2 = self.pool2(e2)
+        
+        e3 = self.enc3(p2)
+        p3 = self.pool3(e3)
+        
+        e4 = self.enc4(p3)
+        p4 = self.pool4(e4)
+        
+        m = self.mid(p4)
+        
+        d1 = self.up1(m)
+        c1 = torch.cat([d1, e4], dim=1)
+        d1 = self.dec1(c1)
+        
+        d2 = self.up2(d1)
+        c2 = torch.cat([d2, e3], dim=1)
+        d2 = self.dec2(c2)
+        
+        d3 = self.up3(d2)
+        c3 = torch.cat([d3, e2], dim=1)
+        d3 = self.dec3(c3)
+        
+        d4 = self.up4(d3)
+        c4 = torch.cat([d4, e1], dim=1)
+        d4 = self.dec4(c4)
+        
+        out = self.final(d4)
+        return out
 
-    #layer 3
-    conv5 = Conv2D(256, 3, padding = 'same', activation = 'relu')(MaxPool2)
-    batch_norm5=BatchNormalization()(conv5)
-    conv6= Conv2D(256, 3, padding ="same", activation = 'relu')(batch_norm5)
-    batch_norm6=BatchNormalization()(conv6)
-    MaxPool3 = MaxPooling2D(pool_size=(2,2))(batch_norm6)
-    skip3 = conv6
+class CustomFCN(nn.Module):
+    def __init__(self):
+        super(CustomFCN, self).__init__()
+        
+        self.enc1 = nn.Sequential(nn.Conv2d(3, 16, 3, padding=1), nn.ReLU(inplace=True))
+        self.pool1 = nn.MaxPool2d(2)
+        self.enc2 = nn.Sequential(nn.Conv2d(16, 32, 3, padding=1), nn.ReLU(inplace=True))
+        self.pool2 = nn.MaxPool2d(2)
+        self.enc3 = nn.Sequential(nn.Conv2d(32, 64, 3, padding=1), nn.ReLU(inplace=True))
+        self.pool3 = nn.MaxPool2d(2)
+        self.enc4 = nn.Sequential(nn.Conv2d(64, 128, 3, padding=1), nn.ReLU(inplace=True))
+        self.pool4 = nn.MaxPool2d(2)
+        
+        self.dec1 = nn.Sequential(
+            nn.ConvTranspose2d(128, 128, kernel_size=2, stride=2),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(128, 128, 3, padding=1),
+            nn.ReLU(inplace=True)
+        )
+        self.dec2 = nn.Sequential(
+            nn.ConvTranspose2d(128, 64, kernel_size=2, stride=2),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(64, 64, 3, padding=1),
+            nn.ReLU(inplace=True)
+        )
+        self.dec3 = nn.Sequential(
+            nn.ConvTranspose2d(64, 32, kernel_size=2, stride=2),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(32, 32, 3, padding=1),
+            nn.ReLU(inplace=True)
+        )
+        self.dec4 = nn.Sequential(
+            nn.ConvTranspose2d(32, 16, kernel_size=2, stride=2),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(16, 16, 3, padding=1),
+            nn.ReLU(inplace=True)
+        )
+        self.final = nn.Conv2d(16, 1, kernel_size=1)
 
-    #layer 4
-    conv7= Conv2D(512, 3, padding = 'same', activation = 'relu')(MaxPool3)
-    batch_norm7=BatchNormalization()(conv7)
-    conv8= Conv2D(512, 3, padding ="same", activation = 'relu')(batch_norm7)
-    batch_norm8=BatchNormalization()(conv8)
-    MaxPool4 = MaxPooling2D(pool_size=(2,2))(batch_norm8)
-    skip4 = conv8
-
-    #mid convolution block
-    conv9 =  Conv2D(1024, 3, padding ="same")(MaxPool4)
-
-    #DECODER BLOCK
-    up1 = Conv2DTranspose(512, (2,2), strides = 2, padding ="same")(conv9)
-    connect_skip4 = Concatenate()([up1,skip4])
-    conv10 = Conv2D(512, 5, padding="same", activation = 'relu')(connect_skip4)
-    batch_norm10=BatchNormalization()(conv10)
-    conv11 = Conv2D(512, 3, padding="same", activation = 'relu')(batch_norm10)
-
-    up2 = Conv2DTranspose(256, (2,2), strides = 2, padding ="same")(conv11)
-    connect_skip3 = Concatenate()([up2,skip3])
-    conv12 = Conv2D(256, 5, padding="same", activation = 'relu')(connect_skip3)
-    batch_norm11=BatchNormalization()(conv12)
-    conv13 = Conv2D(256, 3, padding="same", activation = 'relu')(batch_norm11)
-
-    up3 = Conv2DTranspose(128, (2,2), strides = 2, padding ="same")(conv13)
-    connect_skip2 = Concatenate()([up3,skip2])                                                                                                                                                                                                                                                                                                                                                                                                                                                                              
-    conv14 = Conv2D(128, 5, padding="same", activation = 'relu')(connect_skip2)
-    batch_norm12=BatchNormalization()(conv14)
-    conv15 = Conv2D(128, 3, padding="same", activation = 'relu')(batch_norm12)
-
-    up4 = Conv2DTranspose(64, (2,2), strides = 2, padding ="same")(conv15)
-    connect_skip1 = Concatenate()([up4,skip1])
-    conv16 = Conv2D(64, 5, padding="same", activation = 'relu')(connect_skip1)
-    batch_norm13=BatchNormalization()(conv16)
-    conv17 = Conv2D(64, 3, padding="same", activation = 'relu')(batch_norm13)
-
-    conv_final = Conv2D(1, 1, activation='sigmoid', padding='same')(conv17)
-    model = Model(inputs=inputs, outputs=conv_final)
-    return model
-
-def build_custom_fcn(input_shape=(160, 160, 3)):
-    def custom_cnn(shape):
-        model = Sequential()
-        model.add(Conv2D(16, (3,3), activation='relu', padding='same', input_shape=shape))
-        model.add(MaxPooling2D((2,2), padding='same'))
-        model.add(Conv2D(32, (3,3), activation='relu', padding='same'))
-        model.add(MaxPooling2D((2,2), padding='same'))
-        model.add(Conv2D(64, (3,3), activation='relu', padding='same'))
-        model.add(MaxPooling2D((2,2), padding='same'))
-        model.add(Conv2D(128, (3,3), activation='relu', padding='same'))
-        model.add(MaxPooling2D((2,2), padding='same'))
-        return model
-
-    base_model = custom_cnn(input_shape)
-    x = base_model.output
-
-    x = Conv2DTranspose(128, (2, 2), strides=(2, 2), activation='relu', padding='same')(x)
-    x = Conv2D(128, (3, 3), activation='relu', padding='same')(x)
-
-    x = Conv2DTranspose(64, (2, 2), strides=(2, 2), activation='relu', padding='same')(x)
-    x = Conv2D(64, (3, 3), activation='relu', padding='same')(x)
-
-    x = Conv2DTranspose(32, (2, 2), strides=(2, 2), activation='relu', padding='same')(x)
-    x = Conv2D(32, (3, 3), activation='relu', padding='same')(x)
-
-    x = Conv2DTranspose(16, (2, 2), strides=(2, 2), activation='relu', padding='same')(x)
-    x = Conv2D(16, (3, 3), activation='relu', padding='same')(x)
-
-    x = Conv2D(1, (1, 1), activation='sigmoid', padding='same')(x)
-    model = Model(inputs=base_model.input, outputs=x)
-    return model
+    def forward(self, x):
+        x = self.enc1(x)
+        x = self.pool1(x)
+        x = self.enc2(x)
+        x = self.pool2(x)
+        x = self.enc3(x)
+        x = self.pool3(x)
+        x = self.enc4(x)
+        x = self.pool4(x)
+        
+        x = self.dec1(x)
+        x = self.dec2(x)
+        x = self.dec3(x)
+        x = self.dec4(x)
+        out = self.final(x)
+        return out
 
 def main():
     parser = argparse.ArgumentParser()
@@ -166,7 +224,6 @@ def main():
     out_dir = os.path.join(config['paths']['outputs_dir'], args.model)
     ensure_dir(out_dir)
     save_environment(out_dir)
-    import shutil
     shutil.copy(args.config, os.path.join(out_dir, 'config.snapshot.yaml'))
     
     train_dir = config['data']['train_dir']
@@ -178,94 +235,139 @@ def main():
     lr = config['training'].get(args.model, {}).get('learning_rate', 0.0001)
     patience = config['training'].get(args.model, {}).get('patience', 10)
     
-    # Original scripts used 160x160
     img_size = (160, 160)
     
-    train_gen = CocoKerasSequence(train_dir, os.path.join(train_dir, '_annotations.coco.json'), batch_size, img_size, is_training=True)
-    valid_gen = CocoKerasSequence(valid_dir, os.path.join(valid_dir, '_annotations.coco.json'), batch_size, img_size, is_training=False)
+    train_dataset = CrackDataset(train_dir, os.path.join(train_dir, '_annotations.coco.json'), img_size)
+    valid_dataset = CrackDataset(valid_dir, os.path.join(valid_dir, '_annotations.coco.json'), img_size)
+    test_dataset = CrackDataset(test_dir, os.path.join(test_dir, '_annotations.coco.json'), img_size)
+    
+    train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True)
+    valid_loader = DataLoader(valid_dataset, batch_size=batch_size, shuffle=False)
+    test_loader = DataLoader(test_dataset, batch_size=batch_size, shuffle=False)
+    
+    print("Device check...")
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    print(f"Device: {device}")
     
     if args.model == 'custom_unet':
-        model = build_custom_unet()
+        print("Instantiating CustomUNet...")
+        model = CustomUNet().to(device)
     else:
-        model = build_custom_fcn()
+        print("Instantiating CustomFCN...")
+        model = CustomFCN().to(device)
         
-    model.compile(optimizer=tf.keras.optimizers.Adam(learning_rate=lr), loss='binary_crossentropy')
+    print("Model initialized. Setting up loss and optimizer...")
+    criterion = nn.BCEWithLogitsLoss()
+    optimizer = optim.Adam(model.parameters(), lr=lr)
     
-    # Custom training loop to save threshold correctly, or just use fit
-    # Let's use standard fit and then evaluate threshold
-    best_model_path = os.path.join(out_dir, 'best_model.weights.h5')
-    checkpointer = tf.keras.callbacks.ModelCheckpoint(best_model_path, monitor='val_loss', mode='min', save_best_only=True, save_weights_only=True)
-    early_stopping = tf.keras.callbacks.EarlyStopping(monitor='val_loss', patience=patience, mode='min')
+    best_val_loss = float('inf')
+    patience_counter = 0
+    history = []
     
-    history = model.fit(train_gen, validation_data=valid_gen, epochs=epochs, callbacks=[checkpointer, early_stopping])
+    print("Starting training loop...")
     
-    hist_df = pd.DataFrame(history.history)
-    hist_df['epoch'] = np.arange(1, len(hist_df) + 1)
-    hist_df.rename(columns={'loss': 'train_loss'}, inplace=True)
-    hist_df.to_csv(os.path.join(out_dir, 'history.csv'), index=False)
-    
-    model.load_weights(best_model_path)
-    
-    # Threshold selection on validation set
-    valid_coco = COCO(os.path.join(valid_dir, '_annotations.coco.json'))
-    all_true_val = []
-    all_pred_val = []
-    for img_id in valid_coco.imgs:
-        img_info = valid_coco.loadImgs(img_id)[0]
-        img_path = os.path.join(valid_dir, img_info['file_name'])
-        image = cv2.imread(img_path)
-        image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-        image = cv2.resize(image, img_size)
-        image = image.astype(np.float32) / 255.0
-        
-        pred = model.predict(np.expand_dims(image, 0), verbose=0)[0, ..., 0]
-        pred = cv2.resize(pred, (img_info['width'], img_info['height']), interpolation=cv2.INTER_NEAREST)
-        
-        true_mask = get_binary_mask_from_coco(valid_coco, img_id, (img_info['height'], img_info['width']))
-        all_true_val.append(true_mask.ravel())
-        all_pred_val.append(pred.ravel())
-        
-    true_concat_val = np.concatenate(all_true_val)
-    pred_concat_val = np.concatenate(all_pred_val)
-    
-    best_f1 = 0
-    best_thresh = 0.5
-    for th in [0.3, 0.4, 0.5, 0.6, 0.7]:
-        m = calculate_metrics(true_concat_val, (pred_concat_val > th).astype(np.uint8))
-        if m['f1'] > best_f1:
-            best_f1 = m['f1']
-            best_thresh = th
+    for epoch in range(epochs):
+        model.train()
+        train_loss = 0
+        for imgs, masks, _ in train_loader:
+            imgs, masks = imgs.to(device), masks.to(device)
+            optimizer.zero_grad()
+            outputs = model(imgs) 
+            loss = criterion(outputs, masks)
+            loss.backward()
+            optimizer.step()
+            train_loss += loss.item() * imgs.size(0)
             
-    with open(os.path.join(out_dir, 'threshold.json'), 'w') as f:
-        json.dump({'threshold': float(best_thresh)}, f)
+        train_loss /= len(train_dataset)
         
+        model.eval()
+        val_loss = 0
+        all_true = []
+        all_pred = []
+        with torch.no_grad():
+            for imgs, masks, _ in valid_loader:
+                imgs, masks = imgs.to(device), masks.to(device)
+                outputs = model(imgs)
+                loss = criterion(outputs, masks)
+                val_loss += loss.item() * imgs.size(0)
+                
+                preds = torch.sigmoid(outputs).cpu().numpy()
+                masks_np = masks.cpu().numpy()
+                all_true.append((masks_np > 0.5).astype(np.uint8))
+                all_pred.append(preds)
+        
+        val_loss /= len(valid_dataset)
+        
+        preds_concat = np.concatenate(all_pred).ravel()
+        true_concat = np.concatenate(all_true).ravel()
+        
+        best_f1 = 0
+        best_thresh = 0.5
+        for th in [0.3, 0.4, 0.5, 0.6, 0.7]:
+            m = calculate_metrics(true_concat, (preds_concat > th).astype(np.uint8))
+            if m['f1'] > best_f1:
+                best_f1 = m['f1']
+                best_thresh = th
+                
+        metrics_val = calculate_metrics(true_concat, (preds_concat > best_thresh).astype(np.uint8))
+        
+        history.append({
+            'epoch': epoch + 1,
+            'train_loss': train_loss,
+            'val_loss': val_loss,
+            'val_iou': metrics_val['iou']
+        })
+        print(f"Epoch {epoch+1}/{epochs}, Train Loss: {train_loss:.4f}, Val Loss: {val_loss:.4f}, Val IoU: {metrics_val['iou']:.4f}")
+        
+        if val_loss < best_val_loss:
+            best_val_loss = val_loss
+            patience_counter = 0
+            torch.save(model.state_dict(), os.path.join(out_dir, 'best_model.pth'))
+            with open(os.path.join(out_dir, 'threshold.json'), 'w') as f:
+                json.dump({'threshold': best_thresh}, f)
+        else:
+            patience_counter += 1
+            if patience_counter >= patience:
+                print("Early stopping")
+                break
+                
+    pd.DataFrame(history).to_csv(os.path.join(out_dir, 'history.csv'), index=False)
+    
     # Test Evaluation
-    test_coco = COCO(os.path.join(test_dir, '_annotations.coco.json'))
+    model.load_state_dict(torch.load(os.path.join(out_dir, 'best_model.pth')))
+    model.eval()
+    with open(os.path.join(out_dir, 'threshold.json'), 'r') as f:
+        best_thresh = json.load(f)['threshold']
+        
     all_true_test = []
     all_pred_test = []
     
     preds_dir = os.path.join(out_dir, 'predictions')
     ensure_dir(preds_dir)
     
-    for img_id in test_coco.imgs:
-        img_info = test_coco.loadImgs(img_id)[0]
-        img_path = os.path.join(test_dir, img_info['file_name'])
-        image = cv2.imread(img_path)
-        image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-        image = cv2.resize(image, img_size)
-        image = image.astype(np.float32) / 255.0
-        
-        pred = model.predict(np.expand_dims(image, 0), verbose=0)[0, ..., 0]
-        pred = cv2.resize(pred, (img_info['width'], img_info['height']), interpolation=cv2.INTER_NEAREST)
-        pred_bin = (pred > best_thresh).astype(np.uint8)
-        
-        true_mask = get_binary_mask_from_coco(test_coco, img_id, (img_info['height'], img_info['width']))
-        all_true_test.append(true_mask.ravel())
-        all_pred_test.append(pred_bin.ravel())
-        
-        stem = os.path.splitext(img_info['file_name'])[0]
-        cv2.imwrite(os.path.join(preds_dir, f"{stem}.png"), pred_bin * 255)
-        
+    test_coco = test_dataset.coco
+    with torch.no_grad():
+        for imgs, masks, filenames in test_loader:
+            imgs = imgs.to(device)
+            outputs = model(imgs)
+            preds = torch.sigmoid(outputs).cpu().numpy()
+            
+            for i in range(len(filenames)):
+                img_name = filenames[i]
+                img_id = next(k for k, v in test_coco.imgs.items() if v['file_name'] == img_name)
+                img_info = test_coco.loadImgs(img_id)[0]
+                
+                true_mask = get_binary_mask_from_coco(test_coco, img_id, (img_info['height'], img_info['width']))
+                
+                pred_mask = cv2.resize(preds[i][0], (img_info['width'], img_info['height']), interpolation=cv2.INTER_NEAREST)
+                pred_mask_bin = (pred_mask > best_thresh).astype(np.uint8)
+                
+                stem = os.path.splitext(img_name)[0]
+                cv2.imwrite(os.path.join(preds_dir, f"{stem}.png"), pred_mask_bin * 255)
+                
+                all_true_test.append(true_mask.ravel())
+                all_pred_test.append(pred_mask_bin.ravel())
+                
     true_concat_test = np.concatenate(all_true_test)
     pred_concat_test = np.concatenate(all_pred_test)
     metrics_test = calculate_metrics(true_concat_test, pred_concat_test)

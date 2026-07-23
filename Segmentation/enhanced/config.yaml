@@ -9,23 +9,23 @@ data:
 training:
   custom_unet:
     batch_size: 4
-    epochs: 2
+    epochs: 150
     learning_rate: 0.0001
-    patience: 2
+    patience: 20
   custom_fcn:
     batch_size: 4
-    epochs: 2
+    epochs: 150
     learning_rate: 0.0001
-    patience: 2
+    patience: 20
   unetpp:
     batch_size: 4
-    epochs: 2
+    epochs: 150
     learning_rate: 0.0001
-    patience: 2
+    patience: 20
   yolov8_seg:
     batch_size: 4
-    epochs: 2
-    patience: 2
+    epochs: 150
+    patience: 20
     checkpoint: "yolov8n-seg.pt"
 
 paths:

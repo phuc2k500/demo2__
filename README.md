@@ -51,7 +51,7 @@ DL-Concrete-Crack-Detection/
 
 ## Requirements
 
-Python **3.10 or 3.11** is recommended for TensorFlow compatibility.
+Python **3.10 or newer** is recommended. The models have been ported to **PyTorch** for full GPU acceleration on Windows.
 
 Create a virtual environment:
 
@@ -94,12 +94,10 @@ Segmentation/enhanced/config.yaml
 Default split configuration:
 
 ```yaml
-splits:
-  train: Segmentation/train
-  valid: Segmentation/valid
-  test: Segmentation/test
-
-annotation_file: _annotations.coco.json
+data:
+  train_dir: "Segmentation/train"
+  valid_dir: "Segmentation/valid"
+  test_dir: "Segmentation/test"
 ```
 
 All segmentation models should use the same training, validation, and test splits. The validation set is used for early stopping and threshold selection. The test set is used only for final evaluation.
@@ -183,23 +181,37 @@ Ultralytics may download `yolov8n-seg.pt` during the first run, so an internet c
 Before running the full experiment, the epoch limits can temporarily be reduced in `config.yaml`:
 
 ```yaml
-epochs: 2
-patience: 2
-
-yolo:
-  epochs: 2
-  patience: 2
+training:
+  custom_unet:
+    epochs: 2
+    patience: 2
+  custom_fcn:
+    epochs: 2
+    patience: 2
+  unetpp:
+    epochs: 2
+    patience: 2
+  yolov8_seg:
+    epochs: 2
+    patience: 2
 ```
 
 Restore the intended settings before collecting final results:
 
 ```yaml
-epochs: 150
-patience: 30
-
-yolo:
-  epochs: 150
-  patience: 30
+training:
+  custom_unet:
+    epochs: 150
+    patience: 20
+  custom_fcn:
+    epochs: 150
+    patience: 20
+  unetpp:
+    epochs: 150
+    patience: 20
+  yolov8_seg:
+    epochs: 150
+    patience: 20
 ```
 
 ## Output structure
@@ -208,7 +220,7 @@ U-Net++ results:
 
 ```text
 outputs/unetpp/
-├── best.keras
+├── best_model.pth
 ├── history.csv
 ├── metrics.json
 ├── threshold.json
@@ -234,11 +246,13 @@ Expected baseline outputs:
 
 ```text
 outputs/custom_unet/
+├── best_model.pth
 ├── history.csv
 ├── metrics.json
 └── predictions/<image-stem>.png
 
 outputs/custom_fcn/
+├── best_model.pth
 ├── history.csv
 ├── metrics.json
 └── predictions/<image-stem>.png

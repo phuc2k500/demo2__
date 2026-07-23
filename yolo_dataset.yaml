@@ -1,6 +1,6 @@
 names:
   0: crack
-path: E:\1_DPL302m\Experiment\DL-Concrete-Crack-Detection\yolo_dataset
+path: D:\New folder\concrete-crack-segmentation-unetpp-yolov8seg\yolo_dataset
 test: images/test
 train: images/train
 val: images/valid
