@@ -1,56 +1,37 @@
-# Concrete Crack Segmentation (U-Net++ & YOLOv8-Seg)
+# Concrete Crack Segmentation with U-Net++ and YOLOv8-Seg
 
-This repository is an extension of the [`MrMA-Nyathi/DL-Concrete-Crack-Detection`](https://github.com/MrMA-Nyathi/DL-Concrete-Crack-Detection) repository. It adds **U-Net++** and **YOLOv8-Seg** to the concrete crack segmentation stage.
+A deep-learning project for concrete crack segmentation and crack-width measurement using four segmentation models:
 
-> This extension does not replace the original pipeline. The Custom CNN, Custom U-Net, Custom FCN, crack-width calculation, and laser-calibration stages remain unchanged.
+- Custom U-Net
+- Custom FCN
+- U-Net++
+- YOLOv8-Seg
 
-## Added features
+The models are evaluated on the same dataset splits using pixel-level Accuracy, IoU, Precision, Recall, and F1-score. The best segmentation mask can then be passed to the skeletonisation, distance-transform, and laser-calibration stages for crack-width measurement.
 
-- A standard U-Net++ architecture with nested skip connections.
-- Standard YOLOv8-Seg, using `yolov8n-seg.pt` by default.
-- COCO segmentation to YOLO polygon conversion without resplitting the dataset.
-- Conversion of YOLO instance masks into one merged binary mask.
-- Mask-threshold selection using the validation set only.
-- Global pixel-level Accuracy, IoU, Precision, Recall, and F1 evaluation.
-- Reproducible output containing checkpoints, configuration snapshots, environment information, training histories, thresholds, metrics, and predicted masks.
-- Generation of Figures 1–8 and Tables 1–5 from the paper template.
+## Features
 
-## Safe integration
+- Standard U-Net++ with nested skip connections.
+- YOLOv8 instance segmentation with merged binary-mask output.
+- COCO segmentation to YOLO polygon conversion.
+- Validation-based mask-threshold selection.
+- Global pixel-level segmentation metrics.
+- Reproducible configuration and environment snapshots.
+- Training histories, checkpoints, metrics, and predicted masks.
+- Automatic generation of Figures 1–8 and Tables 1–5.
 
-Reading `AGENTS.md` or `README.md` does not automatically modify or delete any files. All new implementation code is placed under `Segmentation/enhanced/`.
-
-Do not delete, rename, or overwrite:
-
-- `Classification/`
-- `Measurement/`
-- `Segmentation/train/`
-- `Segmentation/valid/`
-- `Segmentation/test/`
-- `Segmentation/Custom U-Net.py`
-- `Segmentation/Custom FCN.py`
-
-Create a separate Git branch before integrating the extension:
-
-```bash
-cd DL-Concrete-Crack-Detection
-git status
-git switch -c add-unetpp-yolov8-seg
-```
-
-Do not allow a coding agent to use `git clean`, `git reset --hard`, `rm -rf`, or similar destructive commands in this repository.
-
-## Expected project structure
+## Project structure
 
 ```text
 DL-Concrete-Crack-Detection/
-├── Classification/                     # unchanged
-├── Measurement/                        # unchanged
+├── Classification/
+├── Measurement/
 ├── Segmentation/
-│   ├── train/                          # unchanged
-│   ├── valid/                          # unchanged
-│   ├── test/                           # unchanged
-│   ├── Custom U-Net.py                 # unchanged
-│   ├── Custom FCN.py                   # unchanged
+│   ├── train/
+│   ├── valid/
+│   ├── test/
+│   ├── Custom U-Net.py
+│   ├── Custom FCN.py
 │   └── enhanced/
 │       ├── config.yaml
 │       ├── common.py
@@ -62,17 +43,16 @@ DL-Concrete-Crack-Detection/
 │       ├── generate_tables.py
 │       ├── run_experiments.py
 │       └── tests/
-├── AGENTS.md
 ├── README.md
 ├── requirements-extension.txt
-└── outputs/                            # created at runtime
+└── outputs/
 ```
 
-## Installation
+## Requirements
 
 Python **3.10 or 3.11** is recommended for TensorFlow compatibility.
 
-Run the following commands from the repository root:
+Create a virtual environment:
 
 ```bash
 python -m venv .venv
@@ -86,13 +66,6 @@ python -m pip install --upgrade pip
 pip install -r requirements-extension.txt
 ```
 
-If PowerShell prevents virtual-environment activation:
-
-```powershell
-Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
-.venv\Scripts\Activate.ps1
-```
-
 ### Linux or macOS
 
 ```bash
@@ -101,15 +74,9 @@ python -m pip install --upgrade pip
 pip install -r requirements-extension.txt
 ```
 
-Update the following file if your dataset paths or compute settings differ:
+## Dataset
 
-```text
-Segmentation/enhanced/config.yaml
-```
-
-## Dataset requirements
-
-Each split must retain its existing COCO annotation file:
+The default configuration expects three COCO-format splits:
 
 ```text
 Segmentation/train/_annotations.coco.json
@@ -117,9 +84,13 @@ Segmentation/valid/_annotations.coco.json
 Segmentation/test/_annotations.coco.json
 ```
 
-All four segmentation models must use exactly the same training, validation, and test splits. The test set must not be used for early stopping, threshold selection, or training-time model selection.
+Dataset paths and training settings can be changed in:
 
-The default configuration is:
+```text
+Segmentation/enhanced/config.yaml
+```
+
+Default split configuration:
 
 ```yaml
 splits:
@@ -130,9 +101,9 @@ splits:
 annotation_file: _annotations.coco.json
 ```
 
-## Running the two added models
+All segmentation models should use the same training, validation, and test splits. The validation set is used for early stopping and threshold selection. The test set is used only for final evaluation.
 
-Run the complete added-model workflow:
+## Run the complete workflow
 
 ```bash
 python Segmentation/enhanced/run_experiments.py \
@@ -144,10 +115,10 @@ This command:
 1. Generates the static figures.
 2. Generates the static reference tables.
 3. Trains U-Net++.
-4. Converts the COCO labels to YOLO segmentation format.
+4. Converts COCO annotations to YOLO segmentation format.
 5. Trains and evaluates YOLOv8-Seg.
 
-Alternatively, run each stage separately.
+## Run individual stages
 
 ### Generate static figures
 
@@ -172,7 +143,49 @@ python Segmentation/enhanced/train_unetpp.py \
   --config Segmentation/enhanced/config.yaml
 ```
 
-U-Net++ outputs are written to:
+### Convert COCO labels to YOLO segmentation format
+
+```bash
+python Segmentation/enhanced/prepare_yolo.py \
+  --config Segmentation/enhanced/config.yaml
+```
+
+### Train YOLOv8-Seg
+
+```bash
+python Segmentation/enhanced/train_yolov8_seg.py \
+  --config Segmentation/enhanced/config.yaml
+```
+
+Ultralytics may download `yolov8n-seg.pt` during the first run, so an internet connection may be required.
+
+## Quick test
+
+Before running the full experiment, the epoch limits can temporarily be reduced in `config.yaml`:
+
+```yaml
+epochs: 2
+patience: 2
+
+yolo:
+  epochs: 2
+  patience: 2
+```
+
+Restore the intended settings before collecting final results:
+
+```yaml
+epochs: 150
+patience: 30
+
+yolo:
+  epochs: 150
+  patience: 30
+```
+
+## Output structure
+
+U-Net++ results:
 
 ```text
 outputs/unetpp/
@@ -185,34 +198,7 @@ outputs/unetpp/
 └── predictions/
 ```
 
-### Prepare the YOLO segmentation dataset
-
-```bash
-python Segmentation/enhanced/prepare_yolo.py \
-  --config Segmentation/enhanced/config.yaml
-```
-
-The converted dataset is written to:
-
-```text
-outputs/yolo_dataset/
-├── dataset.yaml
-├── images/
-└── labels/
-```
-
-This conversion changes only the annotation format. It does not create a new split or move images between splits.
-
-### Train YOLOv8-Seg
-
-```bash
-python Segmentation/enhanced/train_yolov8_seg.py \
-  --config Segmentation/enhanced/config.yaml
-```
-
-Ultralytics may download `yolov8n-seg.pt` during the first run, so an internet connection may be required.
-
-YOLOv8-Seg outputs are written to:
+YOLOv8-Seg results:
 
 ```text
 outputs/yolov8_seg/
@@ -225,35 +211,7 @@ outputs/yolov8_seg/
 └── predictions/
 ```
 
-## Quick smoke test
-
-Before a full training run, temporarily change the following values in `config.yaml`:
-
-```yaml
-epochs: 2
-patience: 2
-
-yolo:
-  epochs: 2
-  patience: 2
-```
-
-After confirming that the pipeline runs correctly, restore the intended experimental settings, for example:
-
-```yaml
-epochs: 150
-patience: 30
-
-yolo:
-  epochs: 150
-  patience: 30
-```
-
-Do not use smoke-test results in the paper.
-
-## Baseline result contract
-
-Figures 6–8 and Table 4 require standardized outputs from the two unchanged baseline models:
+Expected baseline outputs:
 
 ```text
 outputs/custom_unet/
@@ -267,14 +225,9 @@ outputs/custom_fcn/
 └── predictions/<image-stem>.png
 ```
 
-The two added models automatically write compatible outputs to:
+## Metrics format
 
-```text
-outputs/unetpp/
-outputs/yolov8_seg/
-```
-
-Each `metrics.json` file must contain real test-set results with the following keys:
+Each model's `metrics.json` should contain:
 
 ```json
 {
@@ -287,9 +240,7 @@ Each `metrics.json` file must contain real test-set results with the following k
 }
 ```
 
-Do not copy published metrics into reproduced-result files.
-
-## Generating figures
+## Generate result figures
 
 After outputs for all four models are available, run:
 
@@ -299,22 +250,20 @@ python Segmentation/enhanced/generate_figures.py \
   --results
 ```
 
-Figures are written to `outputs/figures/`:
+Figures are saved under `outputs/figures/`:
 
-1. `figure_1_pipeline.png` — overall methodology.
-2. `figure_2_dataset_examples.png` — dataset examples.
-3. `figure_3_custom_cnn.png` — reproduced Custom CNN architecture.
-4. `figure_4_segmentation_architectures.png` — four segmentation architectures.
-5. `figure_5_width_measurement.png` — mask-to-width measurement process.
-6. `figure_6_training_curves.png` — training and validation curves.
-7. `figure_7_qualitative_comparison.png` — aligned qualitative mask comparison.
-8. `figure_8_metric_comparison.png` — segmentation metric comparison.
+1. Overall methodology.
+2. Dataset examples.
+3. Custom CNN architecture.
+4. Segmentation architecture comparison.
+5. Crack-width measurement process.
+6. Training and validation curves.
+7. Qualitative mask comparison.
+8. Segmentation metric comparison.
 
-The scripts do not fabricate missing experimental data. If a history, metric, or prediction file is unavailable, generation stops with an actionable error message.
+## Generate result tables
 
-## Generating tables
-
-Generate the published/reference tables:
+Generate the reference tables:
 
 ```bash
 python Segmentation/enhanced/generate_tables.py \
@@ -322,7 +271,7 @@ python Segmentation/enhanced/generate_tables.py \
   --static
 ```
 
-Generate the four-model segmentation comparison after all experiment results are available:
+Generate the four-model segmentation comparison:
 
 ```bash
 python Segmentation/enhanced/generate_tables.py \
@@ -330,50 +279,25 @@ python Segmentation/enhanced/generate_tables.py \
   --results
 ```
 
-Tables are written in both Markdown and CSV formats under `outputs/tables/`:
+Tables are saved in Markdown and CSV formats under `outputs/tables/`:
 
-- Table 1 — image-acquisition devices.
-- Table 2 — classification dataset distribution.
-- Table 3 — published classification results.
-- Table 4 — four-model segmentation comparison.
-- Table 5 — published crack-width measurements.
+- Table 1: image-acquisition devices.
+- Table 2: classification dataset distribution.
+- Table 3: published classification results.
+- Table 4: segmentation comparison.
+- Table 5: published crack-width measurements.
 
-Published results and reproduced results are always stored as separate rows. Missing experimental values are never replaced with published values or placeholders.
-
-## Evaluation policy
-
-The extension follows these rules:
+## Evaluation protocol
 
 - Metrics are calculated from a global pixel-level confusion matrix.
-- Report Accuracy, IoU, Precision, Recall, and F1.
-- Accuracy must not be interpreted alone because background pixels dominate crack images.
-- The probability threshold is selected using the validation set and frozen before test evaluation.
-- Multiple COCO annotations for one image are merged into a single binary ground-truth mask.
-- Multiple YOLO instance masks are merged into a single binary prediction before evaluation.
-- The final crack-width calculation receives a binary mask, not a bounding box or an instance-mask list.
-- Published and reproduced results remain clearly separated.
-
-## Verification before committing
-
-Review all repository changes:
-
-```bash
-git status
-git diff --stat
-git diff
-```
-
-Add only the intended source and documentation files:
-
-```bash
-git add AGENTS.md README.md requirements-extension.txt Segmentation/enhanced
-git commit -m "Add U-Net++ and YOLOv8-Seg experiments"
-```
-
-Review large datasets, checkpoints, and generated outputs before adding them to Git. They should normally be excluded with `.gitignore` or stored using an appropriate artifact-storage solution.
+- Accuracy, IoU, Precision, Recall, and F1-score are reported.
+- Multiple COCO annotations for one image are merged into one ground-truth mask.
+- Multiple YOLO instance masks are merged into one binary prediction.
+- The probability threshold is selected on the validation set and fixed before test evaluation.
+- Published and reproduced results are stored separately.
+- Crack-width measurement receives a binary mask rather than a bounding box.
 
 ## References
 
 - Nyathi, M. A., Bai, J., & Wilson, I. D. (2024). *Deep Learning for Concrete Crack Detection and Measurement*.
-- The supplied paper template is stored at `docs/source-paper-template.md`.
-- Mandatory instructions for coding agents are provided in `AGENTS.md`.
+- [Original DL-Concrete-Crack-Detection repository](https://github.com/MrMA-Nyathi/DL-Concrete-Crack-Detection)
