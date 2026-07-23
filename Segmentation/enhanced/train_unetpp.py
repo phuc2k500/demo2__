@@ -163,22 +163,29 @@ def train():
     preds_dir = os.path.join(out_dir, 'predictions')
     ensure_dir(preds_dir)
     
+    test_coco = test_dataset.coco
     with torch.no_grad():
         for imgs, masks, filenames in test_loader:
-            imgs, masks = imgs.to(device), masks.to(device)
+            imgs = imgs.to(device)
             outputs = model(imgs)
             preds = torch.sigmoid(outputs).cpu().numpy()
-            masks_np = masks.permute(0, 2, 3, 1).cpu().numpy()
             
             for i in range(len(filenames)):
-                pred_mask = (preds[i] > best_thresh).astype(np.uint8) * 255
-                true_mask = (masks_np[i] > 0.5).astype(np.uint8)
+                img_name = filenames[i]
+                img_id = next(k for k, v in test_coco.imgs.items() if v['file_name'] == img_name)
+                img_info = test_coco.loadImgs(img_id)[0]
                 
-                stem = os.path.splitext(filenames[i])[0]
-                cv2.imwrite(os.path.join(preds_dir, f"{stem}.png"), pred_mask)
+                true_mask = get_binary_mask_from_coco(test_coco, img_id, (img_info['height'], img_info['width']))
+                
+                # resize prediction back to original dimensions
+                pred_mask = cv2.resize(preds[i], (img_info['width'], img_info['height']), interpolation=cv2.INTER_NEAREST)
+                pred_mask_bin = (pred_mask > best_thresh).astype(np.uint8)
+                
+                stem = os.path.splitext(img_name)[0]
+                cv2.imwrite(os.path.join(preds_dir, f"{stem}.png"), pred_mask_bin * 255)
                 
                 all_true_test.append(true_mask.ravel())
-                all_pred_test.append((preds[i] > best_thresh).astype(np.uint8).ravel())
+                all_pred_test.append(pred_mask_bin.ravel())
                 
     true_concat_test = np.concatenate(all_true_test)
     pred_concat_test = np.concatenate(all_pred_test)

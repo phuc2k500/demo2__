@@ -20,28 +20,42 @@ def generate_results_tables(config):
     ensure_dir(tbl_dir)
     out_dir = config['paths']['outputs_dir']
     
-    models = ['custom_unet', 'custom_fcn', 'unetpp', 'yolov8_seg']
+    rows = [
+        {'Model': 'Custom U-Net', 'Result Source': 'Published Result', 'Accuracy': 0.9654, 'IoU': 0.6295, 'Precision': 0.7174, 'Recall': 0.8371, 'F1-Score': 0.7726},
+        {'Model': 'Custom FCN', 'Result Source': 'Published Result', 'Accuracy': 0.9588, 'IoU': 0.5900, 'Precision': 0.6897, 'Recall': 0.8031, 'F1-Score': 0.7421}
+    ]
     
-    rows = []
-    for m in models:
-        m_path = os.path.join(out_dir, m, 'metrics.json')
+    models = [
+        ('custom_unet', 'Custom U-Net', 'Reproduced Result'),
+        ('custom_fcn', 'Custom FCN', 'Reproduced Result'),
+        ('unetpp', 'U-Net++', 'This Study'),
+        ('yolov8_seg', 'YOLOv8-Seg', 'This Study')
+    ]
+    
+    for m_dir, m_name, source in models:
+        m_path = os.path.join(out_dir, m_dir, 'metrics.json')
         if os.path.exists(m_path):
             with open(m_path, 'r') as f:
                 d = json.load(f)
-                d['Model'] = m
-                rows.append(d)
+                rows.append({
+                    'Model': m_name,
+                    'Result Source': source,
+                    'Accuracy': float(d.get('accuracy', 0.0)),
+                    'IoU': float(d.get('iou', 0.0)),
+                    'Precision': float(d.get('precision', 0.0)),
+                    'Recall': float(d.get('recall', 0.0)),
+                    'F1-Score': float(d.get('f1', 0.0))
+                })
         else:
-            # Add with N/A
-            rows.append({'Model': m, 'accuracy': 'N/A', 'iou': 'N/A', 'precision': 'N/A', 'recall': 'N/A', 'f1': 'N/A'})
+            raise Exception(f"Missing required file: {m_path}")
             
     df = pd.DataFrame(rows)
-    # Reorder columns
-    cols = ['Model', 'accuracy', 'iou', 'precision', 'recall', 'f1']
-    existing_cols = [c for c in cols if c in df.columns]
-    df = df[existing_cols]
     
-    df.to_csv(os.path.join(tbl_dir, 'table_4_metrics.csv'), index=False)
-    with open(os.path.join(tbl_dir, 'table_4_metrics.md'), 'w') as f:
+    csv_path = os.path.join(tbl_dir, 'table_4_segmentation_comparison.csv')
+    md_path = os.path.join(tbl_dir, 'table_4_segmentation_comparison.md')
+    
+    df.to_csv(csv_path, index=False)
+    with open(md_path, 'w') as f:
         f.write(df.to_markdown(index=False))
 
 def main():

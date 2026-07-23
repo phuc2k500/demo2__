@@ -35,6 +35,7 @@ DL-Concrete-Crack-Detection/
 │   └── enhanced/
 │       ├── config.yaml
 │       ├── common.py
+│       ├── train_baseline.py
 │       ├── unetpp.py
 │       ├── train_unetpp.py
 │       ├── prepare_yolo.py
@@ -112,11 +113,13 @@ python Segmentation/enhanced/run_experiments.py \
 
 This command:
 
-1. Generates the static figures.
-2. Generates the static reference tables.
-3. Trains U-Net++.
-4. Converts COCO annotations to YOLO segmentation format.
+1. Prepares the YOLO data format.
+2. Trains Custom U-Net (reproduced baseline).
+3. Trains Custom FCN (reproduced baseline).
+4. Trains U-Net++.
 5. Trains and evaluates YOLOv8-Seg.
+6. Generates static figures and tables.
+7. Generates final result figures and tables (including Table 4).
 
 ## Run individual stages
 
@@ -134,6 +137,22 @@ python Segmentation/enhanced/generate_figures.py \
 python Segmentation/enhanced/generate_tables.py \
   --config Segmentation/enhanced/config.yaml \
   --static
+```
+
+### Train Custom U-Net
+
+```bash
+python Segmentation/enhanced/train_baseline.py \
+  --config Segmentation/enhanced/config.yaml \
+  --model custom_unet
+```
+
+### Train Custom FCN
+
+```bash
+python Segmentation/enhanced/train_baseline.py \
+  --config Segmentation/enhanced/config.yaml \
+  --model custom_fcn
 ```
 
 ### Train U-Net++

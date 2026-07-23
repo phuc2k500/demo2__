@@ -7,14 +7,25 @@ data:
   test_dir: "Segmentation/test"
   
 training:
+  custom_unet:
+    batch_size: 4
+    epochs: 2
+    learning_rate: 0.0001
+    patience: 2
+  custom_fcn:
+    batch_size: 4
+    epochs: 2
+    learning_rate: 0.0001
+    patience: 2
   unetpp:
     batch_size: 4
-    epochs: 50
+    epochs: 2
     learning_rate: 0.0001
-    patience: 10
+    patience: 2
   yolov8_seg:
     batch_size: 4
-    epochs: 50
+    epochs: 2
+    patience: 2
     checkpoint: "yolov8n-seg.pt"
 
 paths:
